@@ -624,7 +624,9 @@ def check_one(
     )
     url = worker_base + quote(f"{node.host}:{node.port}", safe="")
     try:
-        response = session.get(url, timeout=timeout)
+        token = os.environ.get("CHECK_TOKEN", "").strip()
+        auth_headers = {"Authorization": f"Bearer {token}"} if token else {}
+        response = session.get(url, timeout=timeout, headers=auth_headers)
         if response.status_code != 200:
             result["error"] = f"HTTP {response.status_code}"
             result["worker_error"] = True
@@ -979,6 +981,10 @@ def main() -> None:
         )
 
     worker_host = urlsplit(cfg.worker_base).netloc or "unknown"
+    if cfg.max_datacenter_per_country == 0:
+        results = [r for r in results if r.get("success") and r.get("residential") == "residential"]
+        if not results:
+            die("RESULT", "没有检测为住宅的可用出口，本次不发布")
     data = build_outputs(
         results=results,
         raw_count=raw_count,
