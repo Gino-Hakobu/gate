@@ -67,6 +67,7 @@ jobs:
           CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
           CHECK_TOKEN: ${{ secrets.CHECK_TOKEN }}
           MAX_DATACENTER_PER_COUNTRY: '0'
+          EDGE_HOSTS: 'gate-edge-gino.pages.dev:443'
           CHECK_CONCURRENCY: ${{ github.event.inputs.concurrency || '32' }}
           CHECK_TIMEOUT: ${{ github.event.inputs.timeout || '25' }}
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '0' }}
@@ -117,13 +118,34 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Upload artifact
+        id: pages_artifact
         uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: public
 
-      - name: Deploy to GitHub Pages
+      - name: Deploy uploaded artifact to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5.0.1
+        uses: actions/github-script@v8
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.pages_artifact.outputs.artifact_id }}
+        with:
+          script: |
+            const artifactId = Number(process.env.PAGES_ARTIFACT_ID);
+            if (!Number.isSafeInteger(artifactId) || artifactId <= 0) throw new Error('Missing uploaded artifact ID');
+            const oidcToken = await core.getIDToken();
+            const { data: deployment } = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
+              ...context.repo, artifact_id: artifactId, pages_build_version: context.sha, oidc_token: oidcToken
+            });
+            core.setOutput('page_url', deployment.page_url || 'https://gino-hakobu.github.io/gate/');
+            for (let attempt = 0; attempt < 60; attempt++) {
+              const { data: status } = await github.request('GET /repos/{owner}/{repo}/pages/deployments/{deployment_id}', {
+                ...context.repo, deployment_id: deployment.id
+              });
+              if (['succeed', 'built'].includes(status.status)) { core.info('Pages deployment completed'); return; }
+              if (['errored', 'cancelled', 'deployment_failed', 'deployment_content_failed', 'deployment_cancelled'].includes(status.status)) throw new Error('Pages deployment failed: ' + status.status);
+              await new Promise(resolve => setTimeout(resolve, 10000));
+            }
+            throw new Error('Pages deployment timed out');
 
       - name: Show site URL
         run: |
